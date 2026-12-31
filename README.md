@@ -8,6 +8,20 @@
 
 使用[共享场景库](STORE.md)或由队列导入场景时，工作进程需要在库目录内创建硬链接，才能原子地发布不可变文件。请使用支持硬链接的本地文件系统，并确认沙箱允许这一操作。仅能写入普通文件时，可用下方的 `serve` 示例直接提交内联场景。
 
+## 从 PyPI 安装
+
+建议用 CPython 3.12 x64 和独立虚拟环境。安装核心后就能验证 CPU 渲染并获取可执行请求。
+
+~~~sh
+python -m pip install os-render
+os-render doctor --device cpu
+os-render capabilities scene
+~~~
+
+需要路径追踪时，使用 `python -m pip install "os-render[studio]"`。使用 CUDA 前先运行
+`os-render doctor --device cuda` 验证本机驱动和设备。Linux 的 Studio 和 CUDA 尚未完成验收。
+要复现本版，可指定 `os-render==0.3.3` 或 `os-render[studio]==0.3.3`。
+
 ## 从源码启动
 
 本仓库提供源码、协议、示例和测试。以下命令从仓库根目录执行，使用 Python 3.12 和 uv 创建独立环境，验证 CPU 后端并取得机器可执行示例。
