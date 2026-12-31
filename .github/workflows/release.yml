@@ -1,0 +1,160 @@
+name: Release
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Validate a release tag (e.g. v0.3.3) on main without publishing"
+        type: string
+        required: true
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and inspect distributions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      digests: ${{ steps.pin.outputs.digests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Check version, tag and main ancestry
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            TAG=$(python .github/release/verify.py)
+          else
+            [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            if git show-ref --verify --quiet "refs/tags/$TAG"; then
+              git checkout --detach "refs/tags/$TAG"
+            elif [[ "$GITHUB_EVENT_NAME" == release ]]; then
+              exit 1
+            fi
+            git merge-base --is-ancestor HEAD origin/main
+            if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+              test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+              test "$GITHUB_REF" = "refs/tags/$TAG"
+            fi
+          fi
+          python .github/release/verify.py --tag "$TAG"
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+          echo "Checked $TAG at $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Install pinned build and verification tools
+        run: |
+          python -m pip install --require-hashes -r .github/release/build-requirements.txt -r .github/release/check-requirements.txt
+      - name: Build from the source archive and check metadata and contents
+        env:
+          PYTHONHASHSEED: "0"
+        run: |
+          python -m build --no-isolation --outdir candidate/dist
+          python -m twine check --strict candidate/dist/*
+          python .github/release/verify.py --dist candidate/dist > candidate/identity.json
+          cat candidate/identity.json
+      - name: Pin the checked bytes before installation
+        id: pin
+        working-directory: candidate
+        run: |
+          {
+            echo 'digests<<EOF'
+            LC_ALL=C sha256sum -- identity.json dist/* | LC_ALL=C sort -k2
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate
+          path: candidate/
+          retention-days: 30
+          if-no-files-found: error
+
+  clean-install:
+    name: Test the installed wheel outside the checkout
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: candidate
+          path: candidate
+      - name: Verify the exact file set and digests
+        working-directory: candidate
+        env:
+          EXPECTED: ${{ needs.build.outputs.digests }}
+        run: |
+          shopt -s dotglob
+          printf '%s\n' "$EXPECTED" > "$RUNNER_TEMP/expected"
+          LC_ALL=C sha256sum -- identity.json dist/* | LC_ALL=C sort -k2 > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install and exercise the checked wheel
+        run: |
+          python -m venv "$RUNNER_TEMP/clean"
+          source "$RUNNER_TEMP/clean/bin/activate"
+          python -m pip install candidate/dist/*.whl
+          python -m pip check
+          cd "$RUNNER_TEMP"
+          os-render doctor --device cpu > doctor.json
+          os-render capabilities scene > scene.json
+          python -I - <<'PY'
+          import json
+          from importlib.metadata import version
+          from pathlib import Path
+          from os_render import Session, capabilities
+          assert capabilities()["version"] == version("os-render")
+          assert json.loads(Path("doctor.json").read_bytes())["status"] == "ready"
+          assert json.loads(Path("scene.json").read_bytes())["requests"]
+          with Session() as session:
+              scene = {"objects": [{"id": "box", "box": [4, 3, 2]}]}
+              frame = session.request({"op": "render", "scene": scene, "size": [320, 240], "out": "frame"})
+              assert frame["backend"] == "cpu" and Path("frame/rgb.png").is_file()
+              hit = session.request({"op": "pick", "out": "frame", "pixel": [160, 120]})
+              assert hit["id"] == "box"
+          PY
+
+  publish:
+    name: Publish to PyPI
+    needs: [build, clean-install]
+    if: github.event_name == 'release' && github.event.action == 'published' && !github.event.release.prerelease && github.repository == 'JunLin615/os-render'
+    environment:
+      name: pypi
+      url: https://pypi.org/project/os-render/
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: candidate
+          path: candidate
+      - name: Verify the exact file set and digests
+        working-directory: candidate
+        env:
+          EXPECTED: ${{ needs.build.outputs.digests }}
+        run: |
+          shopt -s dotglob
+          printf '%s\n' "$EXPECTED" > "$RUNNER_TEMP/expected"
+          LC_ALL=C sha256sum -- identity.json dist/* | LC_ALL=C sort -k2 > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: candidate/dist/
+          attestations: true

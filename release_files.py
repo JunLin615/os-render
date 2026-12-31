@@ -204,7 +204,13 @@ def tracked(git):
         if (
             Path(n).parts[0] in ("out", "dist", "build", ".venv", ".git")
             or Path(n).suffix not in (".py", ".md", ".toml", ".yml", ".lock", ".json")
-            and n not in {"LICENSE", ".gitignore"}
+            and n not in {
+                "LICENSE",
+                ".gitignore",
+                ".gitattributes",
+                ".github/release/build-requirements.txt",
+                ".github/release/check-requirements.txt",
+            }
         ):
             raise ValueError(f"review unexpected source entry {n}")
     return {n: Path(n) for n in items}

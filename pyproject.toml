@@ -5,12 +5,18 @@ build-backend="setuptools.build_meta"
 name="os-render"
 version="0.3.3"
 license='MIT'
-readme='README.md'
+description="Headless rendering, geometric picking and durable local render queues for agents"
+readme="PYPI.md"
+keywords=["headless", "rendering", "geometry", "opensci", "agents"]
 requires-python=">=3.11"
 dependencies=["numpy>=2","pillow>=11","trimesh>=4.6","manifold3d>=3"]
 [project.optional-dependencies]
 studio=["mitsuba>=3.10,<4"]
 [project.scripts]
 os-render="os_render.cli:main"
+[project.urls]
+Repository="https://github.com/JunLin615/os-render"
+Documentation="https://github.com/JunLin615/os-render/blob/main/README.md"
+Issues="https://github.com/JunLin615/os-render/issues"
 [tool.setuptools]
 packages=["os_render"]
